@@ -32,11 +32,29 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build debug APK
+      - name: Show Android project files
+        run: |
+          find android -maxdepth 4 -type f | sort
+          java -version
+          gradle --version
+
+      - name: Build debug APK and capture diagnostics
         working-directory: android
-        run: gradle --no-daemon :app:assembleDebug
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle --no-daemon --stacktrace --info :app:assembleDebug 2>&1 | tee build.log
+
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: BLACKLIST-build-diagnostics
+          path: android/build.log
+          if-no-files-found: ignore
 
       - name: Upload debug APK
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: BLACKLIST-debug-apk
