@@ -98,7 +98,7 @@ print("Patched BLACKLIST branding, dynamic Hapi/Masti app discovery, and Android
 # it did not save active_package or enable automation.
 import re
 main_text = main.read_text()
-pattern = r'    private fun launchTarget\\(targetName: String\\) \\{.*?\\n    \\}\n\\n    private fun requestOverlay\\(\\)'
+pattern = r'    private fun launchTarget\(targetName: String\) \{.*?\n    \}\n\n    private fun requestOverlay\(\)'
 replacement = """    private fun launchTarget(targetName: String) {
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val matches = packageManager.queryIntentActivities(launcherIntent, 0)
