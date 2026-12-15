@@ -140,7 +140,7 @@ replacement = """    private fun launchTarget(targetName: String) {
         }
     }
 
-    private fun requestOverlay()"""
+"""
 main_text, count = re.subn(pattern, replacement, main_text, flags=re.S)
 if count != 1:
     raise SystemExit(f"Could not safely patch launchTarget method (matches={count})")
