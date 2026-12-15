@@ -32,3 +32,79 @@ if main.exists():
     main.write_text(s)
 
 print("Installed Room ID search + Rocket GO + launch countdown loop for Hapi and Masti.")
+
+
+# Replace the legacy STOP-only overlay with a real automation toggle.
+widget.write_text('''package com.memory.newapp.overlay
+
+import android.app.Service
+import android.content.Intent
+import android.graphics.PixelFormat
+import android.os.IBinder
+import android.view.Gravity
+import android.view.WindowManager
+import android.widget.TextView
+import android.graphics.Color
+import android.graphics.Typeface
+import android.view.WindowManager.LayoutParams
+
+class FloatingWidgetService : Service() {
+    private var windowManager: WindowManager? = null
+    private var widget: TextView? = null
+    private val prefs by lazy { getSharedPreferences("memory_settings", MODE_PRIVATE) }
+
+    override fun onCreate() {
+        super.onCreate()
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        widget = TextView(this).apply {
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            setPadding(22, 16, 22, 16)
+            gravity = Gravity.CENTER
+            refreshLabel(this)
+            setOnClickListener {
+                val enable = !prefs.getBoolean("automation_enabled", false)
+                val edit = prefs.edit().putBoolean("automation_enabled", enable)
+                if (enable) edit.putLong("automation_started_at", System.currentTimeMillis())
+                    .putLong("join_step_at", 0L).putString("join_stage", "SEARCH_ROOM")
+                    .putString("automation_status", "RESUMING")
+                edit.apply()
+                refreshLabel(this)
+            }
+            setOnLongClickListener {
+                prefs.edit().putBoolean("automation_enabled", false)
+                    .putString("automation_status", "STOPPED_BY_USER").apply()
+                stopSelf()
+                true
+            }
+        }
+        val type = if (android.os.Build.VERSION.SDK_INT >= 26)
+            LayoutParams.TYPE_APPLICATION_OVERLAY else LayoutParams.TYPE_PHONE
+        val params = LayoutParams(
+            LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, type,
+            LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.END; x = 18; y = 180 }
+        windowManager?.addView(widget, params)
+    }
+
+    private fun refreshLabel(view: TextView) {
+        val enabled = prefs.getBoolean("automation_enabled", false)
+        val mode = prefs.getString("active_mode", "NO PROFILE") ?: "NO PROFILE"
+        val stage = prefs.getString("join_stage", "IDLE") ?: "IDLE"
+        view.text = "BLACKLIST · $mode\\n" +
+            (if (enabled) "AUTO JOIN: ON" else "AUTO JOIN: PAUSED") +
+            "\\n$stage\\nTap: Start/Pause · Hold: Close"
+        view.setBackgroundColor(if (enabled) Color.rgb(0, 115, 75) else Color.rgb(0, 85, 125))
+    }
+
+    override fun onDestroy() {
+        widget?.let { windowManager?.removeView(it) }
+        widget = null
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+}
+''')
+print("Installed working floating automation toggle.")
