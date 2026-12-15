@@ -21,6 +21,9 @@ jobs:
       - name: Extract Android source
         run: unzip -o BLACKLIST-Android-Source.zip -d .
 
+      - name: Apply BLACKLIST branding and app-discovery fixes
+        run: python3 scripts/patch_android_source.py
+
       - name: Align Java and Kotlin JVM targets
         run: |
           python3 -c "from pathlib import Path; p=Path('android/app/build.gradle.kts'); s=p.read_text(); s=s.replace('    defaultConfig {', '    compileOptions {\\n        sourceCompatibility = JavaVersion.VERSION_17\\n        targetCompatibility = JavaVersion.VERSION_17\\n    }\\n    defaultConfig {', 1); p.write_text(s)"
