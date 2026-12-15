@@ -108,8 +108,11 @@ class MemoryAccessibilityService : AccessibilityService() {
                             return
                         }
                     }
-                    val search = findButton(nodes, setOf("search", "find", "go", "সার্চ", "खोजें"))
+                    val search = findSearchControl(nodes)
                     if (search != null && safeClick(search, clickDelay, now)) {
+                        move("WAIT_SEARCH_RESULTS", now)
+                    } else if (android.os.Build.VERSION.SDK_INT >= 30 &&
+                        roomField.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) {
                         move("WAIT_SEARCH_RESULTS", now)
                     }
                     return
@@ -117,7 +120,7 @@ class MemoryAccessibilityService : AccessibilityService() {
                 // If the app is on its home screen, open the Search page first.
                 // The prior version only looked for an EditText and never navigated
                 // to Search, so it could sit idle on the home page indefinitely.
-                val searchControl = findButton(nodes, setOf("search", "find", "সার্চ", "খুঁজুন", "खोजें"))
+                val searchControl = findSearchControl(nodes)
                 if (searchControl != null && safeClick(searchControl, clickDelay, now)) {
                     move("WAIT_SEARCH_FIELD", now)
                     return
@@ -130,8 +133,11 @@ class MemoryAccessibilityService : AccessibilityService() {
                     }
                     anyInput.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
                     if (anyInput.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
-                        val search = findButton(nodes, setOf("search", "find", "go", "সার্চ"))
+                        val search = findSearchControl(nodes)
                         if (search != null && safeClick(search, clickDelay, now)) move("WAIT_SEARCH_RESULTS", now)
+                        else if (android.os.Build.VERSION.SDK_INT >= 30 &&
+                            anyInput.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id))
+                            move("WAIT_SEARCH_RESULTS", now)
                     }
                 }
             }
@@ -207,7 +213,8 @@ class MemoryAccessibilityService : AccessibilityService() {
         val hint = listOf(node.hintText?.toString(), node.text?.toString(), node.contentDescription?.toString())
             .filterNotNull().joinToString(" ").lowercase()
         val page = all.joinToString(" ") { nodeText(it).lowercase() }
-        return listOf("room", "id", "search", "রুম", "আইডি").any { it in hint || it in page }
+        val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+        return listOf("room", "id", "search", "রুম", "আইডি").any { it in hint || it in page || it in viewId }
     }
 
     private fun hasSearchInput(all: List<AccessibilityNodeInfo>) =
@@ -236,6 +243,22 @@ class MemoryAccessibilityService : AccessibilityService() {
             }
             val clickable = clickableAncestor(node)
             if (clickable != null && ("rocket" in subtreeText(clickable) || "🚀" in subtreeText(clickable) || "রকেট" in subtreeText(clickable))) return clickable
+        }
+        return null
+    }
+
+
+    /** Find both labelled Search controls and icon-only Search buttons exposed by Android. */
+    private fun findSearchControl(all: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        val keys = listOf("search", "find", "room_search", "iv_search", "btn_search", "img_search", "ic_search", "search_icon", "সার্চ", "খুঁজুন", "खोजें")
+        for (node in all) {
+            if (!node.isVisibleToUser || node.isEditable) continue
+            val text = nodeText(node).lowercase()
+            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+            val matched = keys.any { key -> key in text || key in viewId }
+            if (!matched) continue
+            val clickable = clickableAncestor(node)
+            if (clickable != null) return clickable
         }
         return null
     }
