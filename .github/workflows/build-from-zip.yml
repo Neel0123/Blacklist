@@ -28,6 +28,16 @@ jobs:
           sed -i 's/singleLine = true/setSingleLine(true)/g' android/app/src/main/java/com/memory/newapp/MainActivity.kt
           grep -n 'setSingleLine' android/app/src/main/java/com/memory/newapp/MainActivity.kt
 
+      - name: Upload extracted Android source for repair review
+        uses: actions/upload-artifact@v4
+        with:
+          name: BLACKLIST-source-for-repair
+          path: |
+            android/app/src/main/**
+            android/app/build.gradle.kts
+            android/build.gradle.kts
+          if-no-files-found: error
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
