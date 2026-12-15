@@ -1,6 +1,6 @@
 package com.memory.newapp.automation
 
-import android.accessibilityservice.AccessibilityEvent
+import android.view.accessibility.AccessibilityEvent
 import android.accessibilityservice.AccessibilityService
 import android.os.Handler
 import android.os.Looper
