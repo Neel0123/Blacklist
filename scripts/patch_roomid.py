@@ -103,7 +103,7 @@ new='''    private fun searchFieldScore(node: AccessibilityNodeInfo, all: List<A
     }
 
     private fun isRoomIdMatch(text: String, roomId: String): Boolean {
-        val candidate = text.trim().replace(Regex("\\s+"), " ")
+        val candidate = text.trim().replace(Regex("\\\\s+"), " ")
         if (candidate.equals(roomId, ignoreCase = true)) return true
         // Accept common result labels such as "Room ID: 12345", but not a
         // substring embedded in a longer unrelated number or identifier.
