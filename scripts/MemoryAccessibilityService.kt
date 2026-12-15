@@ -23,11 +23,11 @@ class MemoryAccessibilityService : AccessibilityService() {
 
     private val loop = object : Runnable {
         override fun run() {
-            if (!prefs.getBoolean("automation_enabled", false)) {
-                running = false
-                return
+            // Keep the driver alive while paused so the floating widget can
+            // resume automation without waiting for a fresh app-window event.
+            if (prefs.getBoolean("automation_enabled", false)) {
+                try { tick() } catch (_: Exception) { /* retry on next cycle */ }
             }
-            try { tick() } catch (_: Exception) { /* retry on next accessibility frame */ }
             handler.postDelayed(this, 450L)
         }
     }
@@ -51,7 +51,7 @@ class MemoryAccessibilityService : AccessibilityService() {
     }
 
     private fun startLoop() {
-        if (!running && prefs.getBoolean("automation_enabled", false)) {
+        if (!running) {
             running = true
             handler.removeCallbacks(loop)
             handler.post(loop)
