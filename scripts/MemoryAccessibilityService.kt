@@ -74,6 +74,13 @@ class MemoryAccessibilityService : AccessibilityService() {
         val watchdogMs = prefs.getInt("watchdog_timeout", 120).coerceIn(5, 3600) * 1000L
         val started = prefs.getLong("automation_started_at", now)
         val stageAt = prefs.getLong("join_step_at", started)
+        val validStages = setOf("WAIT_ROCKET_GO", "WAIT_PERMISSION_OR_ROOM", "WAIT_ROOM_CHANGE", "WAIT_NEXT_ROCKET", "WATCHDOG_STOP")
+        if (stage !in validStages) {
+            prefs.edit().putString("join_stage", "WAIT_ROCKET_GO")
+                .putLong("automation_started_at", if (started > 0L) started else now)
+                .putLong("join_step_at", now).apply()
+            return
+        }
 
         if (now - stageAt >= watchdogMs) {
             prefs.edit().putBoolean("automation_enabled", false)
