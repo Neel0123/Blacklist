@@ -1,269 +1,295 @@
 package com.memory.newapp.automation
 
+import android.accessibilityservice.AccessibilityEvent
 import android.accessibilityservice.AccessibilityService
 import android.os.Handler
 import android.os.Looper
-import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import android.graphics.Rect
+import android.widget.Toast
+import java.util.ArrayDeque
 
 /**
- * Shared Hapi/Masti Rocket GO automation.
- * Only taps an accessibility-exposed GO control whose nearby container also
- * exposes a Rocket label, and an exact OK/Okay popup action. No guessed coordinates.
+ * One shared Hapi/Masti flow:
+ * search saved Room ID -> enter matching room -> Rocket GO -> permission OK ->
+ * wait for launch -> countdown -> repeat. Only labelled Accessibility controls
+ * are activated; no blind screen coordinates are used.
  */
 class MemoryAccessibilityService : AccessibilityService() {
     private val prefs by lazy { getSharedPreferences("memory_settings", MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
-    private var driving = false
-    private var actionAt = 0L
-    private var beforeActionFingerprint = ""
-    private var pendingFingerprint = ""
-    private var stableFingerprintCount = 0
+    private var running = false
+    private var lastFingerprint = ""
+    private var stableFrames = 0
 
-    private val drive = object : Runnable {
+    private val loop = object : Runnable {
         override fun run() {
             if (!prefs.getBoolean("automation_enabled", false)) {
-                driving = false
+                running = false
                 return
             }
-            driveRocketAutomation()
-            handler.postDelayed(this, 500L)
+            try { tick() } catch (_: Exception) { /* retry on next accessibility frame */ }
+            handler.postDelayed(this, 450L)
         }
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        startDriver()
+        startLoop()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        val selectedPackage = prefs.getString("active_package", null) ?: return
-        val eventPackage = event.packageName?.toString() ?: return
-        if (eventPackage == selectedPackage) {
-            prefs.edit()
-                .putString("last_seen_package", eventPackage)
-                .putLong("last_seen_at", System.currentTimeMillis())
-                .putBoolean("target_in_foreground", true)
-                .putLong("last_target_event_at", System.currentTimeMillis())
-                .apply()
-            startDriver()
+        val selected = prefs.getString("active_package", null) ?: return
+        val pkg = event.packageName?.toString() ?: return
+        if (pkg == selected) {
+            prefs.edit().putBoolean("target_in_foreground", true)
+                .putLong("last_target_event_at", System.currentTimeMillis()).apply()
+            startLoop()
         } else if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             prefs.edit().putBoolean("target_in_foreground", false).apply()
         }
     }
 
-    private fun startDriver() {
-        if (!driving && prefs.getBoolean("automation_enabled", false)) {
-            driving = true
-            handler.removeCallbacks(drive)
-            handler.post(drive)
+    private fun startLoop() {
+        if (!running && prefs.getBoolean("automation_enabled", false)) {
+            running = true
+            handler.removeCallbacks(loop)
+            handler.post(loop)
         }
     }
 
-    private fun driveRocketAutomation() {
+    private fun tick() {
         val target = prefs.getString("active_package", null) ?: return
         val root = rootInActiveWindow ?: return
         if (root.packageName?.toString() != target) return
-
         val now = System.currentTimeMillis()
-        val stage = prefs.getString("join_stage", "WAIT_ROCKET_GO") ?: "WAIT_ROCKET_GO"
-        val rocketDelayMs = prefs.getInt("rocket_delay", 11).coerceIn(1, 300) * 1000L
-        val clickDelayMs = prefs.getInt("click_delay", 50).coerceIn(10, 10000).toLong()
-        val watchdogMs = prefs.getInt("watchdog_timeout", 120).coerceIn(5, 3600) * 1000L
-        val started = prefs.getLong("automation_started_at", now)
-        val stageAt = prefs.getLong("join_step_at", started)
-        val validStages = setOf("WAIT_ROCKET_GO", "WAIT_PERMISSION_OR_ROOM", "WAIT_ROOM_CHANGE", "WAIT_NEXT_ROCKET", "WATCHDOG_STOP")
-        if (stage !in validStages) {
-            prefs.edit().putString("join_stage", "WAIT_ROCKET_GO")
-                .putLong("automation_started_at", if (started > 0L) started else now)
-                .putLong("join_step_at", now).apply()
+        val roomId = prefs.getString("room_id", "")?.trim().orEmpty()
+        val rocketDelay = prefs.getInt("rocket_delay", 11).coerceIn(1, 300) * 1000L
+        val clickDelay = prefs.getInt("click_delay", 50).coerceIn(10, 10000).toLong()
+        val watchdog = prefs.getInt("watchdog_timeout", 120).coerceIn(5, 3600) * 1000L
+        var stage = prefs.getString("join_stage", "") ?: ""
+        var stageAt = prefs.getLong("join_step_at", 0L)
+
+        if (roomId.isBlank()) {
+            setStatus("ROOM_ID_REQUIRED")
             return
         }
-
-        if (now - stageAt >= watchdogMs) {
-            prefs.edit().putBoolean("automation_enabled", false)
-                .putString("join_stage", "WATCHDOG_STOP").apply()
-            return
+        if (stage.isBlank() || stage == "WATCHDOG_STOP") {
+            stage = "SEARCH_ROOM"
+            stageAt = now
+            prefs.edit().putString("join_stage", stage).putLong("join_step_at", now)
+                .putLong("automation_started_at", now).apply()
+        }
+        if (now - stageAt > watchdog && stage !in setOf("COUNTDOWN", "WAIT_NEXT_ROCKET")) {
+            prefs.edit().putString("join_stage", "SEARCH_ROOM").putLong("join_step_at", now).apply()
+            stage = "SEARCH_ROOM"
         }
 
-        val fingerprint = screenFingerprint(root)
+        val nodes = nodes(root)
+        val fingerprint = fingerprint(nodes)
         when (stage) {
-            "WAIT_ROCKET_GO" -> {
-                if (now - started < rocketDelayMs) return
-                val go = findRocketGo(root) ?: return
-                if (click(go, clickDelayMs)) {
-                    actionAt = now
-                    beforeActionFingerprint = fingerprint
-                    pendingFingerprint = ""
-                    stableFingerprintCount = 0
-                    prefs.edit().putString("join_stage", "WAIT_PERMISSION_OR_ROOM")
-                        .putLong("join_step_at", now).putLong("last_automation_click_at", now).apply()
+            "SEARCH_ROOM" -> {
+                val roomField = nodes.firstOrNull {
+                    it.isVisibleToUser && (it.className?.toString()?.contains("EditText") == true ||
+                        it.isEditable) && isRoomSearchField(it, nodes)
                 }
-            }
-
-            "WAIT_PERMISSION_OR_ROOM" -> {
-                val ok = findExactButton(root, setOf("ok", "okay"))
-                if (ok != null && now - stageAt >= 250L && click(ok, clickDelayMs)) {
-                    actionAt = now
-                    beforeActionFingerprint = fingerprint
-                    pendingFingerprint = ""
-                    stableFingerprintCount = 0
-                    prefs.edit().putString("join_stage", "WAIT_ROOM_CHANGE")
-                        .putLong("join_step_at", now).putLong("last_automation_click_at", now).apply()
+                if (roomField != null) {
+                    val current = roomField.text?.toString()?.trim().orEmpty()
+                    if (current != roomId) {
+                        roomField.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                        val args = android.os.Bundle().apply {
+                            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, roomId)
+                        }
+                        if (roomField.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                            prefs.edit().putLong("join_step_at", now).apply()
+                            return
+                        }
+                    }
+                    val search = findButton(nodes, setOf("search", "find", "go", "সার্চ", "खोजें"))
+                    if (search != null && safeClick(search, clickDelay, now)) {
+                        move("WAIT_SEARCH_RESULTS", now)
+                    }
                     return
                 }
-                if (now - stageAt >= 1200L && fingerprint != beforeActionFingerprint) {
-                    if (confirmChangedScreen(fingerprint)) scheduleNextRocket(now, rocketDelayMs)
+                // Some app versions open directly on the search screen with no labelled hint.
+                val anyInput = nodes.firstOrNull { it.isVisibleToUser && it.isEditable }
+                if (anyInput != null) {
+                    val args = android.os.Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, roomId)
+                    }
+                    anyInput.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                    if (anyInput.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                        val search = findButton(nodes, setOf("search", "find", "go", "সার্চ"))
+                        if (search != null && safeClick(search, clickDelay, now)) move("WAIT_SEARCH_RESULTS", now)
+                    }
                 }
             }
 
-            "WAIT_ROOM_CHANGE" -> {
-                if (now - stageAt >= 900L && fingerprint != beforeActionFingerprint) {
-                    if (confirmChangedScreen(fingerprint)) scheduleNextRocket(now, rocketDelayMs)
+            "WAIT_SEARCH_RESULTS" -> {
+                dismissUnneededPopup(nodes, clickDelay, now)?.let { return }
+                val result = nodes.firstOrNull { nodeText(it).equals(roomId, true) }
+                if (result != null) {
+                    val clickable = clickableAncestor(result)
+                    if (clickable != null && safeClick(clickable, clickDelay, now)) move("WAIT_ROOM", now)
+                } else if (now - stageAt > 8000L && hasSearchInput(nodes)) {
+                    move("SEARCH_ROOM", now)
                 }
             }
 
-            "WAIT_NEXT_ROCKET" -> {
-                val nextAt = prefs.getLong("next_rocket_at", now + rocketDelayMs)
-                if (now < nextAt) return
-                val go = findRocketGo(root) ?: return
-                if (click(go, clickDelayMs)) {
-                    actionAt = now
-                    beforeActionFingerprint = fingerprint
-                    pendingFingerprint = ""
-                    stableFingerprintCount = 0
-                    prefs.edit().putString("join_stage", "WAIT_PERMISSION_OR_ROOM")
-                        .putLong("join_step_at", now).putLong("last_automation_click_at", now).apply()
-                }
+            "WAIT_ROOM" -> {
+                dismissUnneededPopup(nodes, clickDelay, now)?.let { return }
+                if (findRocketGo(root, nodes) != null) move("WAIT_ROCKET_GO", now)
+                else if (isRoomLoaded(nodes, roomId)) move("WAIT_ROCKET_GO", now)
+                else if (now - stageAt > watchdog) move("SEARCH_ROOM", now)
             }
 
-            "WATCHDOG_STOP" -> Unit
-            else -> prefs.edit().putString("join_stage", "WAIT_ROCKET_GO")
-                .putLong("join_step_at", now).apply()
+            "WAIT_ROCKET_GO" -> {
+                dismissUnneededPopup(nodes, clickDelay, now)?.let { return }
+                val go = findRocketGo(root, nodes) ?: return
+                if (safeClick(go, clickDelay, now)) move("WAIT_PERMISSION_OR_LAUNCH", now)
+            }
+
+            "WAIT_PERMISSION_OR_LAUNCH" -> {
+                val ok = findButton(nodes, setOf("ok", "okay", "allow", "continue", "ঠিক আছে", "अनुमति दें"))
+                if (ok != null && now - stageAt >= 200L && safeClick(ok, clickDelay, now)) {
+                    move("WAIT_ROCKET_LAUNCH", now)
+                    return
+                }
+                dismissUnneededPopup(nodes, clickDelay, now)?.let { return }
+                if (rocketLaunched(nodes)) beginCountdown(now, rocketDelay)
+                else if (now - stageAt > watchdog) move("WAIT_ROCKET_GO", now)
+            }
+
+            "WAIT_ROCKET_LAUNCH" -> {
+                dismissUnneededPopup(nodes, clickDelay, now)?.let { return }
+                if (rocketLaunched(nodes)) beginCountdown(now, rocketDelay)
+                else if (now - stageAt > watchdog) move("WAIT_ROCKET_GO", now)
+            }
+
+            "COUNTDOWN", "WAIT_NEXT_ROCKET" -> {
+                val launchAt = prefs.getLong("next_rocket_at", now + rocketDelay)
+                if (now >= launchAt) move("WAIT_ROCKET_GO", now)
+            }
         }
     }
 
-    private fun scheduleNextRocket(now: Long, delayMs: Long) {
-        prefs.edit().putString("join_stage", "WAIT_NEXT_ROCKET")
-            .putLong("join_step_at", now)
-            .putLong("next_rocket_at", now + delayMs)
-            .putBoolean("possible_room_screen", true)
-            .apply()
-        pendingFingerprint = ""
-        stableFingerprintCount = 0
+    private fun beginCountdown(now: Long, delay: Long) {
+        prefs.edit().putString("join_stage", "COUNTDOWN").putLong("join_step_at", now)
+            .putLong("next_rocket_at", now + delay).putLong("rocket_launch_at", now).apply()
+        setStatus("ROCKET_LAUNCHED_COUNTDOWN")
     }
 
-    private fun confirmChangedScreen(fingerprint: String): Boolean {
-        if (fingerprint == pendingFingerprint) stableFingerprintCount++
-        else {
-            pendingFingerprint = fingerprint
-            stableFingerprintCount = 1
-        }
-        return stableFingerprintCount >= 2
+    private fun move(stage: String, now: Long) {
+        prefs.edit().putString("join_stage", stage).putLong("join_step_at", now).apply()
+        setStatus(stage)
     }
 
-    private fun screenFingerprint(root: AccessibilityNodeInfo): String {
-        val labels = StringBuilder()
-        for (node in allNodes(root)) {
-            node.text?.toString()?.let { labels.append('|').append(it.trim().lowercase()) }
-            node.contentDescription?.toString()?.let { labels.append('|').append(it.trim().lowercase()) }
-            node.viewIdResourceName?.let { labels.append('|').append(it.lowercase()) }
-        }
-        return labels.toString()
+    private fun setStatus(value: String) { prefs.edit().putString("automation_status", value).apply() }
+
+    private fun isRoomSearchField(node: AccessibilityNodeInfo, all: List<AccessibilityNodeInfo>): Boolean {
+        val hint = listOf(node.hintText?.toString(), node.text?.toString(), node.contentDescription?.toString())
+            .filterNotNull().joinToString(" ").lowercase()
+        val page = all.joinToString(" ") { nodeText(it).lowercase() }
+        return listOf("room", "id", "search", "রুম", "আইডি").any { it in hint || it in page }
     }
 
-    private fun findRocketGo(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        val nodes = allNodes(root)
-        for (node in nodes) {
-            if (!node.isVisibleToUser || !isExactGo(node)) continue
-            var ancestor: AccessibilityNodeInfo? = node
+    private fun hasSearchInput(all: List<AccessibilityNodeInfo>) =
+        all.any { it.isVisibleToUser && it.isEditable }
+
+    private fun isRoomLoaded(all: List<AccessibilityNodeInfo>, roomId: String): Boolean {
+        val labels = all.joinToString(" ") { nodeText(it) }.lowercase()
+        return roomId.lowercase() in labels || ("leave" in labels && ("mic" in labels || "seat" in labels || "room" in labels))
+    }
+
+    private fun rocketLaunched(all: List<AccessibilityNodeInfo>): Boolean {
+        val labels = all.joinToString(" ") { nodeText(it).lowercase() }
+        return listOf("rocket launched", "rocket launch", "launched", "launch successful", "রকেট লঞ্চ", "🚀✓")
+            .any { it in labels }
+    }
+
+    private fun findRocketGo(root: AccessibilityNodeInfo, all: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        for (node in all) {
+            if (!node.isVisibleToUser || nodeText(node).trim().lowercase() != "go") continue
+            var parent: AccessibilityNodeInfo? = node
             repeat(5) {
-                val current = ancestor ?: return@repeat
-                val text = subtreeLabels(current, 60)
-                if (("rocket" in text || "🚀" in text) && current.isClickable) return current
-                ancestor = current.parent
+                val p = parent ?: return@repeat
+                val labels = subtreeText(p)
+                if (("rocket" in labels || "🚀" in labels || "রকেট" in labels) && p.isClickable) return p
+                parent = p.parent
             }
             val clickable = clickableAncestor(node)
-            if (clickable != null && ("rocket" in subtreeLabels(clickable, 60) || "🚀" in subtreeLabels(clickable, 60))) {
-                return clickable
-            }
+            if (clickable != null && ("rocket" in subtreeText(clickable) || "🚀" in subtreeText(clickable) || "রকেট" in subtreeText(clickable))) return clickable
         }
         return null
     }
 
-    private fun isExactGo(node: AccessibilityNodeInfo): Boolean {
-        val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
-        val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
-        return text == "go" || desc == "go"
-    }
-
-    private fun findExactButton(root: AccessibilityNodeInfo, labels: Set<String>): AccessibilityNodeInfo? {
-        for (node in allNodes(root)) {
+    private fun findButton(all: List<AccessibilityNodeInfo>, labels: Set<String>): AccessibilityNodeInfo? {
+        for (node in all) {
             if (!node.isVisibleToUser) continue
-            val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
-            val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
-            if (text in labels || desc in labels) {
+            if (nodeText(node).trim().lowercase() in labels) {
                 val clickable = clickableAncestor(node)
-                if (clickable != null && clickable.isVisibleToUser) return clickable
+                if (clickable != null) return clickable
             }
         }
         return null
     }
 
-    private fun subtreeLabels(root: AccessibilityNodeInfo, limit: Int): String {
-        val out = StringBuilder()
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
-        var count = 0
-        while (queue.isNotEmpty() && count < limit) {
-            val node = queue.removeFirst()
-            count++
-            node.text?.toString()?.let { out.append(' ').append(it.lowercase()) }
-            node.contentDescription?.toString()?.let { out.append(' ').append(it.lowercase()) }
-            node.viewIdResourceName?.let { out.append(' ').append(it.lowercase()) }
-            for (i in 0 until node.childCount) node.getChild(i)?.let { queue.add(it) }
-        }
-        return out.toString()
+    /** Dismiss only clearly non-destructive popup controls, never arbitrary buttons. */
+    private fun dismissUnneededPopup(all: List<AccessibilityNodeInfo>, delay: Long, now: Long): Boolean {
+        val dismissLabels = setOf("close", "dismiss", "not now", "later", "skip", "cancel", "×", "x", "বন্ধ", "পরে", "छोड़ें")
+        val popup = all.any { nodeText(it).lowercase().let { t -> "popup" in t || "announcement" in t || "notice" in t || "বিজ্ঞপ্তি" in t } }
+        if (!popup) return false
+        val button = findButton(all, dismissLabels) ?: return false
+        return safeClick(button, delay, now)
     }
 
-    private fun allNodes(root: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
-        val result = ArrayList<AccessibilityNodeInfo>()
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
-        while (queue.isNotEmpty() && result.size < 500) {
-            val node = queue.removeFirst()
-            result.add(node)
-            for (i in 0 until node.childCount) node.getChild(i)?.let { queue.add(it) }
+    private fun safeClick(node: AccessibilityNodeInfo, delay: Long, now: Long): Boolean {
+        val last = prefs.getLong("last_automation_click_at", 0L)
+        if (now - last < delay) return false
+        val ok = node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        if (ok) prefs.edit().putLong("last_automation_click_at", now).apply()
+        return ok
+    }
+
+    private fun nodeText(n: AccessibilityNodeInfo): String =
+        listOf(n.text?.toString(), n.contentDescription?.toString(), n.hintText?.toString())
+            .filterNotNull().joinToString(" ").trim()
+
+    private fun nodes(root: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
+        val out = ArrayList<AccessibilityNodeInfo>()
+        val q = ArrayDeque<AccessibilityNodeInfo>()
+        q.add(root)
+        while (q.isNotEmpty() && out.size < 600) {
+            val n = q.removeFirst()
+            out.add(n)
+            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
         }
-        return result
+        return out
+    }
+
+    private fun subtreeText(root: AccessibilityNodeInfo): String {
+        return nodes(root).take(80).joinToString(" ") { nodeText(it).lowercase() }
     }
 
     private fun clickableAncestor(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         var current: AccessibilityNodeInfo? = node
-        repeat(6) {
+        repeat(7) {
             if (current?.isClickable == true) return current
             current = current?.parent
         }
         return null
     }
 
-    private fun click(node: AccessibilityNodeInfo, delayMs: Long): Boolean {
-        val now = System.currentTimeMillis()
-        val lastClick = prefs.getLong("last_automation_click_at", 0L)
-        if (now - lastClick < delayMs) return false
-        return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-    }
+    private fun fingerprint(all: List<AccessibilityNodeInfo>) = all.joinToString("|") { nodeText(it).lowercase() }
 
     override fun onInterrupt() {
-        handler.removeCallbacks(drive)
-        driving = false
+        handler.removeCallbacks(loop)
+        running = false
         prefs.edit().putBoolean("target_in_foreground", false).apply()
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(drive)
+        handler.removeCallbacks(loop)
         super.onDestroy()
     }
 }
