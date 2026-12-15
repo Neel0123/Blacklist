@@ -161,7 +161,9 @@ new = '''    private fun isRoomLoaded(all: List<AccessibilityNodeInfo>, roomId: 
         val seatVisible = Regex("(?i)\\\\bno\\\\.?\\\\s*[1-9]\\\\b").containsMatchIn(labels) ||
             Regex("(?i)\\\\bseat\\\\s*[1-9]\\\\b").containsMatchIn(labels)
         val roomIdVisible = roomId.isNotBlank() && roomId.lowercase() in labels
-        return roomControlsVisible || (roomIdVisible && seatVisible)
+        // After Rocket GO the next room has a different Room ID, so its visible
+        // numbered microphone seats are sufficient to confirm the new room page.
+        return roomControlsVisible || seatVisible
     }'''
 if old not in service:
     raise SystemExit("Could not find isRoomLoaded helper")
