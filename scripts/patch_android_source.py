@@ -91,3 +91,58 @@ check = main.read_text() + widget.read_text()
 if "MEMORY" in check or "com.mejoyitservice.masti" in check or "com.mejoy.hapi" in check:
     raise SystemExit("Verification failed: old branding or hard-coded package ID remains")
 print("Patched BLACKLIST branding, dynamic Hapi/Masti app discovery, and Android 13+ restricted-settings guidance.")
+
+
+# Ensure selecting Hapi/Masti actually starts the shared automation engine.
+# The previous dynamic app-discovery patch only launched the target activity;
+# it did not save active_package or enable automation.
+import re
+main_text = main.read_text()
+pattern = r'    private fun launchTarget\\(targetName: String\\) \\{.*?\\n    \\}\n\\n    private fun requestOverlay\\(\\)'
+replacement = """    private fun launchTarget(targetName: String) {
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val matches = packageManager.queryIntentActivities(launcherIntent, 0)
+            .filter { it.loadLabel(packageManager).toString().contains(targetName, ignoreCase = true) }
+            .distinctBy { it.activityInfo.packageName }
+
+        fun openSelected(pkg: String) {
+            val mode = if (targetName.equals("Hapi", true)) "HAPI" else "MASTI"
+            prefs.edit()
+                .putString("active_mode", mode)
+                .putString("active_package", pkg)
+                .putBoolean("automation_enabled", true)
+                .putLong("automation_started_at", System.currentTimeMillis())
+                .putLong("join_step_at", 0L)
+                .putString("join_stage", "SEARCH_ROOM")
+                .putString("automation_status", "STARTING")
+                .apply()
+            val launch = packageManager.getLaunchIntentForPackage(pkg)
+            if (launch != null) {
+                startActivity(launch)
+                Toast.makeText(this, "$mode selected. Room automation started.", Toast.LENGTH_SHORT).show()
+            } else {
+                prefs.edit().putBoolean("automation_enabled", false).apply()
+                Toast.makeText(this, "Could not open $targetName.", Toast.LENGTH_LONG).show()
+            }
+        }
+
+        when (matches.size) {
+            0 -> Toast.makeText(this, "$targetName app was not found. Please install it first.", Toast.LENGTH_LONG).show()
+            1 -> openSelected(matches.first().activityInfo.packageName)
+            else -> {
+                val labels = matches.map { it.loadLabel(packageManager).toString() }.toTypedArray()
+                android.app.AlertDialog.Builder(this)
+                    .setTitle("Choose $targetName app")
+                    .setItems(labels) { _, which -> openSelected(matches[which].activityInfo.packageName) }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun requestOverlay()"""
+main_text, count = re.subn(pattern, replacement, main_text, flags=re.S)
+if count != 1:
+    raise SystemExit(f"Could not safely patch launchTarget method (matches={count})")
+main.write_text(main_text)
+print("Verified Hapi/Masti selection now stores active package and starts Room ID automation.")
