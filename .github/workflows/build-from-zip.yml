@@ -6,6 +6,7 @@ on:
     branches: [ main ]
     paths:
       - 'BLACKLIST-Android-Source.zip'
+      - 'scripts/**'
       - '.github/workflows/build-from-zip.yml'
 
 permissions:
