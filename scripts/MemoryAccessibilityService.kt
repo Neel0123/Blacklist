@@ -74,7 +74,10 @@ class MemoryAccessibilityService : AccessibilityService() {
             setStatus("ROOM_ID_REQUIRED")
             return
         }
-        if (stage.isBlank() || stage == "WATCHDOG_STOP") {
+        // MainActivity and the floating widget initialize the legacy stage
+        // WAIT_HOME. Normalize it before entering this newer shared state machine;
+        // otherwise no when-branch runs and automation remains idle forever.
+        if (stage.isBlank() || stage == "WATCHDOG_STOP" || stage == "WAIT_HOME") {
             stage = "SEARCH_ROOM"
             stageAt = now
             prefs.edit().putString("join_stage", stage).putLong("join_step_at", now)
@@ -111,6 +114,14 @@ class MemoryAccessibilityService : AccessibilityService() {
                     }
                     return
                 }
+                // If the app is on its home screen, open the Search page first.
+                // The prior version only looked for an EditText and never navigated
+                // to Search, so it could sit idle on the home page indefinitely.
+                val searchControl = findButton(nodes, setOf("search", "find", "সার্চ", "খুঁজুন", "खोजें"))
+                if (searchControl != null && safeClick(searchControl, clickDelay, now)) {
+                    move("WAIT_SEARCH_FIELD", now)
+                    return
+                }
                 // Some app versions open directly on the search screen with no labelled hint.
                 val anyInput = nodes.firstOrNull { it.isVisibleToUser && it.isEditable }
                 if (anyInput != null) {
@@ -123,6 +134,12 @@ class MemoryAccessibilityService : AccessibilityService() {
                         if (search != null && safeClick(search, clickDelay, now)) move("WAIT_SEARCH_RESULTS", now)
                     }
                 }
+            }
+
+            "WAIT_SEARCH_FIELD" -> {
+                val fieldReady = nodes.any { it.isVisibleToUser && it.isEditable }
+                if (fieldReady) move("SEARCH_ROOM", now)
+                else if (now - stageAt > 15000L) move("SEARCH_ROOM", now)
             }
 
             "WAIT_SEARCH_RESULTS" -> {
