@@ -9,7 +9,7 @@ s = main.read_text()
 s = s.replace('text = "👑  MEMORY"', 'text = "👑  BLACKLIST"')
 s = s.replace('text = "MEMORY Personal Automation"', 'text = "BLACKLIST Personal Automation"')
 s = s.replace('text = "👑  MEMORY\\nSTOP"', 'text = "👑  BLACKLIST\\nSTOP"')
-s = s.replace('text = "✖   System Status\\n${if (enabled)', 'text = "✖   System Status\\n${if (enabled)')
+s = s.replace('\\\\n', '\\n')
 s = s.replace('launchTarget("com.mejoy.hapi")', 'launchTarget("Hapi")')
 s = s.replace('launchTarget("com.mejoyitservice.masti")', 'launchTarget("Masti")')
 old = '''    private fun launchTarget(pkg: String) {
@@ -33,7 +33,7 @@ new = '''    private fun launchTarget(targetName: String) {
             }
             else -> {
                 val labels = matches.map { it.loadLabel(packageManager).toString() }.toTypedArray()
-                androidx.appcompat.app.AlertDialog.Builder(this)
+                android.app.AlertDialog.Builder(this)
                     .setTitle("Choose $targetName app")
                     .setItems(labels) { _, which ->
                         val pkg = matches[which].activityInfo.packageName
