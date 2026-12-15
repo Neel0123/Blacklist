@@ -35,6 +35,9 @@ jobs:
       - name: Install Rocket GO automation engine
         run: python3 scripts/patch_rocket_go.py
 
+      - name: Apply Target Room ID search and join fixes
+        run: python3 scripts/patch_roomid.py
+
       - name: Upload extracted Android source for repair review
         uses: actions/upload-artifact@v4
         with:
